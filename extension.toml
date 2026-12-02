@@ -1,0 +1,10 @@
+id = "goland"
+name = "Go by GoLand"
+version = "0.1.0"
+schema_version = 1
+authors = ["Suguru"]
+description = "GoLand language server (Go by GoLand LSP) for Go in Zed"
+
+[language_servers.goland]
+name = "Go by GoLand"
+language = "Go"

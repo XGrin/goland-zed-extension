@@ -1,0 +1,145 @@
+# 每天检查 JetBrains 的 GoLand server 有没有新版，有就自动打包发 release。
+# release 的 zip 里是整个扩展目录（含解压好的 server），用户下载后解压到
+# ~/Library/Application Support/Zed/extensions/installed/，覆盖旧的 goland 文件夹即可。
+# 注意：VSIX 版本变了但 server bundle 没变时不发 release（每天那次检查直接退出）。
+name: GoLand server release
+
+on:
+  schedule:
+    - cron: '0 1 * * *' # 每天 09:00 CST
+  workflow_dispatch:
+    inputs:
+      vsix_version:
+        description: '指定 VSIX 版本（留空则自动取最新）'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.compare.outputs.changed }}
+      vsix: ${{ steps.latest.outputs.vsix }}
+      bundle_version: ${{ steps.bundle.outputs.bundle_version }}
+      bundle_url: ${{ steps.bundle.outputs.bundle_url }}
+      bundle_sha256: ${{ steps.bundle.outputs.bundle_sha256 }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: 读取当前版本
+        id: current
+        run: |
+          echo "vsix=$(grep '^vsix=' server-version.txt | cut -d= -f2)" >> "$GITHUB_OUTPUT"
+          echo "bundle=$(grep '^bundle=' server-version.txt | cut -d= -f2)" >> "$GITHUB_OUTPUT"
+
+      - name: 查最新 VSIX 版本
+        id: latest
+        run: |
+          if [ -n "${{ inputs.vsix_version }}" ]; then
+            VSIX_VERSION="${{ inputs.vsix_version }}"
+          else
+            VSIX_VERSION=$(curl -s "https://open-vsx.org/api/JetBrains/goland-server" | jq -r .version)
+          fi
+          echo "vsix=$VSIX_VERSION" >> "$GITHUB_OUTPUT"
+          echo "最新 VSIX：$VSIX_VERSION，当前：${{ steps.current.outputs.vsix }}"
+
+      - name: 下 VSIX 取 bundle 信息
+        id: bundle
+        if: steps.latest.outputs.vsix != steps.current.outputs.vsix
+        run: |
+          curl -sL "https://open-vsx.org/api/JetBrains/goland-server/darwin-arm64/${{ steps.latest.outputs.vsix }}/file/JetBrains.goland-server-${{ steps.latest.outputs.vsix }}@darwin-arm64.vsix" -o goland.vsix
+          mkdir -p vsix-tmp && unzip -o -q goland.vsix -d vsix-tmp
+          echo "bundle_version=$(jq -r .version vsix-tmp/extension/server-bundle.json)" >> "$GITHUB_OUTPUT"
+          echo "bundle_url=$(jq -r .url vsix-tmp/extension/server-bundle.json)" >> "$GITHUB_OUTPUT"
+          echo "bundle_sha256=$(jq -r .sha256 vsix-tmp/extension/server-bundle.json)" >> "$GITHUB_OUTPUT"
+
+      - name: 比对
+        id: compare
+        run: |
+          if [ "${{ steps.latest.outputs.vsix }}" = "${{ steps.current.outputs.vsix }}" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "VSIX 已是最新（${{ steps.current.outputs.vsix }}），无新版。"
+          elif [ "${{ steps.bundle.outputs.bundle_version }}" = "${{ steps.current.outputs.bundle }}" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "VSIX 更新但 server bundle 没变（${{ steps.current.outputs.bundle }}），不发 release。"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "新 bundle：${{ steps.bundle.outputs.bundle_version }}。"
+          fi
+
+  release:
+    needs: check
+    if: needs.check.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: 下载并校验 server 包
+        run: |
+          curl -sL "${{ needs.check.outputs.bundle_url }}" -o server.sit
+          echo "${{ needs.check.outputs.bundle_sha256 }}  server.sit" | sha256sum -c -
+          mkdir -p tmp-server
+          unzip -q server.sit -d tmp-server
+          SERVER_DIR=$(ls tmp-server)
+          [ "$SERVER_DIR" = "goland-server-${{ needs.check.outputs.bundle_version }}" ] || { echo "解压出的目录名 $SERVER_DIR 与版本不符"; exit 1; }
+          mv "tmp-server/$SERVER_DIR" "./$SERVER_DIR"
+          rm -rf tmp-server server.sit
+          ls -d goland-server-*
+
+      - name: 算 EULA 哈希并更新源码
+        run: |
+          BUNDLE_VERSION="${{ needs.check.outputs.bundle_version }}"
+          EULA_HASH=$(sha256sum "goland-server-$BUNDLE_VERSION/EULA.txt" | cut -c1-16)
+          echo "EULA 哈希：$EULA_HASH"
+          sed -i "s|goland-server-[0-9.]*|goland-server-$BUNDLE_VERSION|g" src/lib.rs
+          sed -i "s|EULA_HASH: &str = \"[0-9a-f]*\"|EULA_HASH: \\&str = \"$EULA_HASH\"|" src/lib.rs
+          grep -n "goland-server-\|EULA_HASH" src/lib.rs
+
+      - name: 装 Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+
+      - name: 编译扩展
+        run: |
+          cargo build --release --target wasm32-wasip2
+          cp target/wasm32-wasip2/release/zed_goland.wasm extension.wasm
+          ls -la extension.wasm
+
+      - name: 更新版本记录
+        run: |
+          printf 'vsix=%s\nbundle=%s\nchecked=%s\n' "${{ needs.check.outputs.vsix }}" "${{ needs.check.outputs.bundle_version }}" "$(date +%F)" > server-version.txt
+          cat server-version.txt
+
+      - name: 打包
+        run: |
+          rm -rf target
+          mkdir -p goland
+          cp -r extension.toml Cargo.toml src extension.wasm "goland-server-${{ needs.check.outputs.bundle_version }}" README.md server-version.txt goland/
+          zip -r "goland-zed-extension-${{ needs.check.outputs.bundle_version }}.zip" goland
+          unzip -l "goland-zed-extension-${{ needs.check.outputs.bundle_version }}.zip" | head -30
+          ls -la *.zip
+
+      - name: 提交回仓库
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add src/lib.rs server-version.txt extension.wasm
+          git commit -m "chore: 更新 GoLand server 到 ${{ needs.check.outputs.bundle_version }} [skip ci]" || echo "无改动可提交"
+          git push
+
+      - name: 发 release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: goland-server-${{ needs.check.outputs.bundle_version }}
+          name: GoLand server ${{ needs.check.outputs.bundle_version }}
+          body: |
+            GoLand server ${{ needs.check.outputs.bundle_version }}（VSIX ${{ needs.check.outputs.vsix }}）。
+
+            安装：下载下面的 zip，解压到 ~/Library/Application Support/Zed/extensions/installed/，覆盖旧的 goland 文件夹，删掉旧的 goland-server-<旧版本> 文件夹，重启 Zed 即可。
+          files: goland-zed-extension-${{ needs.check.outputs.bundle_version }}.zip

@@ -1,0 +1,6 @@
+target/
+goland/
+*.zip
+*.sit
+*.vsix
+.DS_Store
