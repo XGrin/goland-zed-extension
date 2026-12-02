@@ -18,11 +18,23 @@ Verified capabilities include completion, go-to-definition, hover, references, r
 
 ## Installation
 
-No Rust toolchain is needed to install: `extension.wasm` is prebuilt (`wasm32-wasip2`) and included in the release zip.
+No Rust toolchain is needed to install: `extension.wasm` is prebuilt (`wasm32-wasip2`) and included in the release zip. Run these commands in a terminal:
 
-1. Download the latest `goland-zed-extension-<version>.zip` from the [Releases](../../releases) page and extract it to `~/Library/Application Support/Zed/extensions/installed/`, replacing the existing `goland` folder. Remove the old `goland-server-<old-version>` directory.
-2. Restart Zed.
-3. In Zed's `settings.json`, route Go to this server instead of gopls:
+```sh
+# Download the latest release. curl does not attach the quarantine flag
+# that browsers do, so macOS won't block the server binaries.
+curl -L -o /tmp/goland-zed-extension.zip \
+  https://github.com/XGrin/goland-zed-extension/releases/latest/download/goland-zed-extension.zip
+
+# Extract it (the zip contains a top-level goland/ folder)
+unzip -o /tmp/goland-zed-extension.zip -d /tmp
+
+# Replace the installed extension
+rm -rf "$HOME/Library/Application Support/Zed/extensions/installed/goland"
+mv /tmp/goland "$HOME/Library/Application Support/Zed/extensions/installed/goland"
+```
+
+Then restart Zed, and route Go to this server instead of gopls in Zed's `settings.json`:
 
 ```json
 "languages": {
@@ -33,6 +45,10 @@ No Rust toolchain is needed to install: `extension.wasm` is prebuilt (`wasm32-wa
 ```
 
 The server bundle is included in the release zip (about 800 MB extracted). The extension directory must stay at `~/Library/Application Support/Zed/extensions/installed/goland/` — the launcher resolves the server path from `$HOME`.
+
+### macOS Gatekeeper
+
+If you download the zip in a browser instead of with curl, the files carry a quarantine flag and macOS will block the bundled server binaries (lsp-router, intellij-server, the bundled Java runtime) one by one on first launch. When that happens, open System Settings → Privacy & Security and click "Open Anyway" next to each blocked item, then restart Zed.
 
 ## Building from source
 
@@ -47,7 +63,7 @@ The built wasm is at `target/wasm32-wasip2/release/zed_goland.wasm`. Copy it to 
 
 ## Updating
 
-Preview builds expire 30 days after release. A GitHub Action checks Open VSX daily (15:00 CST) for a new server version; when one appears, it downloads the bundle, updates the EULA hash and server path, rebuilds the wasm, and publishes a new release. To update, download the latest release zip and follow the installation steps above. The workflow can also be triggered manually from the Actions tab.
+Preview builds expire 30 days after release. A GitHub Action checks Open VSX daily (15:00 CST) for a new server version; when one appears, it downloads the bundle, updates the EULA hash and server path, rebuilds the wasm, and publishes a new release — both a versioned release and a floating `latest` release. To update, run the installation commands above again; the `latest` download link always points to the newest release. The workflow can also be triggered manually from the Actions tab.
 
 ## Known limitations
 

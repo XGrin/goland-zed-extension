@@ -1,6 +1,7 @@
 # 每天检查 JetBrains 的 GoLand server 有没有新版，有就自动打包发 release。
 # release 的 zip 里是整个扩展目录（含解压好的 server），用户下载后解压到
 # ~/Library/Application Support/Zed/extensions/installed/，覆盖旧的 goland 文件夹即可。
+# 每次发版同时发一个 floating 的 latest release（固定文件名的 zip），供 README 里的 curl 命令下载。
 # 注意：VSIX 版本变了但 server bundle 没变时不发 release（每天那次检查直接退出）。
 name: GoLand server release
 
@@ -13,6 +14,11 @@ on:
         description: '指定 VSIX 版本（留空则自动取最新）'
         required: false
         type: string
+      republish_latest:
+        description: '重新发布当前版本，并打上 latest 标签'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -49,7 +55,7 @@ jobs:
 
       - name: 下 VSIX 取 bundle 信息
         id: bundle
-        if: steps.latest.outputs.vsix != steps.current.outputs.vsix
+        if: steps.latest.outputs.vsix != steps.current.outputs.vsix || inputs.republish_latest
         run: |
           curl -sL "https://open-vsx.org/api/JetBrains/goland-server/darwin-arm64/${{ steps.latest.outputs.vsix }}/file/JetBrains.goland-server-${{ steps.latest.outputs.vsix }}@darwin-arm64.vsix" -o goland.vsix
           mkdir -p vsix-tmp && unzip -o -q goland.vsix -d vsix-tmp
@@ -60,7 +66,10 @@ jobs:
       - name: 比对
         id: compare
         run: |
-          if [ "${{ steps.latest.outputs.vsix }}" = "${{ steps.current.outputs.vsix }}" ]; then
+          if [ "${{ inputs.republish_latest }}" = "true" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "手动重新发布当前版本 ${{ steps.current.outputs.bundle }}，并打上 latest 标签。"
+          elif [ "${{ steps.latest.outputs.vsix }}" = "${{ steps.current.outputs.vsix }}" ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "VSIX 已是最新（${{ steps.current.outputs.vsix }}），无新版。"
           elif [ "${{ steps.bundle.outputs.bundle_version }}" = "${{ steps.current.outputs.bundle }}" ]; then
@@ -143,3 +152,25 @@ jobs:
 
             安装：下载下面的 zip，解压到 ~/Library/Application Support/Zed/extensions/installed/，覆盖旧的 goland 文件夹，删掉旧的 goland-server-<旧版本> 文件夹，重启 Zed 即可。
           files: goland-zed-extension-${{ needs.check.outputs.bundle_version }}.zip
+
+      - name: 准备 latest 包
+        run: |
+          cp "goland-zed-extension-${{ needs.check.outputs.bundle_version }}.zip" goland-zed-extension.zip
+          ls -la goland-zed-extension.zip
+
+      - name: 发 latest release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest GoLand server
+          make_latest: true
+          body: |
+            最新版 GoLand server（对应 goland-server-${{ needs.check.outputs.bundle_version }}）。
+
+            安装（终端里跑这几行）：
+            curl -L -o /tmp/goland-zed-extension.zip https://github.com/XGrin/goland-zed-extension/releases/latest/download/goland-zed-extension.zip
+            unzip -o /tmp/goland-zed-extension.zip -d /tmp
+            rm -rf "$HOME/Library/Application Support/Zed/extensions/installed/goland"
+            mv /tmp/goland "$HOME/Library/Application Support/Zed/extensions/installed/goland"
+            然后重启 Zed。
+          files: goland-zed-extension.zip
